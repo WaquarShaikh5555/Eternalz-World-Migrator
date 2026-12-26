@@ -75,22 +75,42 @@ jobs:
       - name: Build the APK
         run: |
           set -o pipefail
-          ./gradlew :app:assembleDebug --stacktrace --no-daemon 2>&1 | tee build.log
+          ./gradlew :app:assembleDebug --stacktrace --no-daemon --console=plain 2>&1 | tee build.log
 
-      # Echo the decisive lines as workflow errors so failures are
-      # diagnosable from the run summary/annotations alone.
+      # Echo the decisive block as ONE workflow error annotation (many
+      # per-line annotations get truncated by GitHub), plus the job summary.
       - name: Surface build errors
         if: failure()
         run: |
-          for log in wrapper.log build.log; do
-            if [ -f "$log" ]; then
-              echo "::error::--- key lines from $log ---"
-              grep -nE "FAILURE:|What went wrong|error:|e: file|Exception|Caused by:|Could not|failed" "$log" \
-                | tail -40 | while IFS= read -r line; do echo "::error::$line"; done || true
-              echo "::error::--- last lines of $log ---"
-              tail -30 "$log" | while IFS= read -r line; do echo "::error::$line"; done || true
-            fi
-          done
+          DIAG="$(mktemp)"
+          export DIAG_FILE="$DIAG"
+          {
+            echo "=== workspace log files ==="
+            ls -la *.log 2>/dev/null || echo "(no .log files)"
+            for log in wrapper.log build.log; do
+              [ -f "$log" ] || continue
+              echo "=== $log: failure block ==="
+              n="$(grep -n -m1 -E 'FAILURE:|What went wrong|Execution failed' "$log" | cut -d: -f1 || true)"
+              if [ -n "$n" ]; then
+                sed -n "${n},$((n + 55))p" "$log"
+              else
+                grep -nE 'error:|Exception|Caused by:|Could not|FAILED' "$log" | head -30 || true
+              fi
+              echo "=== $log: last 20 lines ==="
+              tail -20 "$log"
+            done
+          } > "$DIAG" 2>&1 || true
+          sed -i 's/\x1b\[[0-9;]*m//g' "$DIAG" || true
+          cat "$DIAG" >> "$GITHUB_STEP_SUMMARY" || true
+          python3 - <<'PYEOF'
+          import os
+          try:
+              text = open(os.environ["DIAG_FILE"]).read()
+          except Exception:
+              text = "(no diagnostics captured)"
+          text = text.replace("%", "%25").replace("\r", "").replace("\n", "%0A")[:3900]
+          print("::error::" + text)
+          PYEOF
 
       - name: Upload build logs
         if: always()
