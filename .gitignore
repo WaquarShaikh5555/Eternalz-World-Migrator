@@ -1,0 +1,29 @@
+# OS / editor noise
+.DS_Store
+Thumbs.db
+
+# Uploaded tool archive (extracted sources are committed; the zip itself is not)
+mc-migrate.zip
+*.mcworld
+
+# Android / Gradle
+.gradle/
+build/
+app/build/
+app/src/main/cpp/build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+
+# Python (Chaquopy copies sources into the APK build; keep caches out)
+__pycache__/
+*.pyc
+.venv/
+
+# Secrets — never commit signing material
+keystore.properties
+*.jks
+*.keystore
