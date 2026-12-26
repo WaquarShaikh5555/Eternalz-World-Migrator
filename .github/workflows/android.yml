@@ -59,16 +59,20 @@ jobs:
       - name: Build, lint and run Kotlin tests
         run: |
           set -euo pipefail
-          ./gradlew :app:assembleRelease :app:testDebugUnitTest :app:lintDebug --stacktrace 2>&1 | tee build.log
+          ./gradlew :app:assembleRelease :app:testDebugUnitTest :app:lintDebug --no-parallel --stacktrace 2>&1 | tee build.log
       - name: Publish failure diagnostics
         if: failure()
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          for name in ('sdk.log', 'build.log'):
+          names = ('build.log',) if Path('build.log').exists() else ('sdk.log',)
+          for name in names:
               p = Path(name)
               if p.exists():
-                  tail = '\n'.join(p.read_text(errors='replace').splitlines()[-60:])
+                  lines = p.read_text(errors='replace').splitlines()
+                  important = [line for line in lines if any(token in line for token in ('FAILURE', 'What went wrong', 'Execution failed', 'Caused by:', '> Task', 'e:', 'error:', 'Could not', 'A problem occurred'))]
+                  selected = list(dict.fromkeys(important[-25:] + lines[-20:]))
+                  tail = '\n'.join(selected)[-3500:]
                   tail = tail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
                   print('::error title=' + name + '::' + tail)
           PY
