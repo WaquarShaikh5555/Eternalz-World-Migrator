@@ -4,7 +4,7 @@ Unofficial Android tool for moving Minecraft Bedrock phone player data to Bedroc
 
 ## Download the APK
 
-GitHub Actions builds an installable **arm64-v8a** APK and uploads it as `Eternalz-World-Migrator-arm64-v8a`. Open the latest successful [Android APK workflow](https://github.com/WaquarShaikh5555/Eternalz-World-Migrator/actions/workflows/android.yml), then download the artifact and extract the APK. The release build is debug-signed for sideloading; it is not a Play Store signing key. The workflow caches the debug signing key so subsequent builds can update the same installation when the cache is available.
+GitHub Actions builds an installable **arm64-v8a** APK and uploads it as `Eternalz-World-Migrator-arm64-v8a`. Download the [latest published APK](https://github.com/WaquarShaikh5555/Eternalz-World-Migrator/releases/latest/download/Eternalz-World-Migrator-arm64-v8a.apk) directly, or open the [Android APK workflow](https://github.com/WaquarShaikh5555/Eternalz-World-Migrator/actions/workflows/android.yml), choose a successful run, and download and extract its artifact. Maintainers can publish a verified build via the workflow's **Run workflow** button and **Publish the verified APK as a public GitHub release** option. The release build is debug-signed for sideloading; it is not a Play Store signing key. The workflow caches the debug signing key so subsequent builds can update the same installation when the cache is available.
 
 The workflow verifies that `lib/arm64-v8a/libmcleveldb.so` is present, is ELF64/AArch64, and that the LevelDB license and Chaquopy runtime assets are bundled. It also runs the supplied `test_migrate.py` unchanged, structured-wrapper tests, Kotlin tests, and Android lint.
 
