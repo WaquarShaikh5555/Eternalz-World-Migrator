@@ -43,11 +43,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - uses: android-actions/setup-android@v3
       - name: Install Android SDK, NDK and CMake
         run: |
-          printf 'y\n%.0s' {1..30} | sdkmanager --licenses
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;26.3.11579264' 'cmake;3.22.1'
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          printf 'y\n%.0s' {1..30} | "$SDKMANAGER" --licenses 2>&1 | tee sdk.log
+          "$SDKMANAGER" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;26.3.11579264' 'cmake;3.22.1' 2>&1 | tee -a sdk.log
       - uses: gradle/actions/setup-gradle@v4
       - name: Keep the sideload debug signing key across workflow runs
         uses: actions/cache@v4
@@ -55,7 +57,21 @@ jobs:
           path: ~/.android/debug.keystore
           key: eternalz-android-debug-signing-v1
       - name: Build, lint and run Kotlin tests
-        run: ./gradlew :app:assembleRelease :app:testDebugUnitTest :app:lintDebug --stacktrace
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleRelease :app:testDebugUnitTest :app:lintDebug --stacktrace 2>&1 | tee build.log
+      - name: Publish failure diagnostics
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          for name in ('sdk.log', 'build.log'):
+              p = Path(name)
+              if p.exists():
+                  tail = '\n'.join(p.read_text(errors='replace').splitlines()[-60:])
+                  tail = tail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+                  print('::error title=' + name + '::' + tail)
+          PY
       - name: Verify APK contains AArch64 libmcleveldb.so and licenses
         run: |
           mkdir -p artifacts
