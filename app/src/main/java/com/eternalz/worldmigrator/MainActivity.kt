@@ -148,7 +148,7 @@ private fun MigratorApp() {
     fun backupDirPath(): String = File(context.filesDir, "backups").path
 
     fun fail(e: McException) {
-        if (e.message.contains("already has items")) {
+        if (e.message?.contains("already has items") == true) {
             offerOverwrite = true
         } else {
             errorDialog = friendlyError(e)

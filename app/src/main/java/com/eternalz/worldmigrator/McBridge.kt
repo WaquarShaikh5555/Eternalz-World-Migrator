@@ -298,7 +298,7 @@ private fun JSONObject.recordList(name: String): List<PlayerRecord> {
 // ------------------------------------------------------- plain-language errors
 /** Maps the engine's message to a calm headline + explanation for the UI. */
 fun friendlyError(e: McException): Pair<String, String> {
-    val msg = e.message
+    val msg = e.message ?: "Unknown error"
     return when {
         msg.contains("already has items") ->
             "That server record already has items or XP" to
