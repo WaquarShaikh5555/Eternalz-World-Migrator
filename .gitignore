@@ -1,0 +1,18 @@
+# Android / Gradle
+*.iml
+.gradle/
+local.properties
+/.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+build/
+app/build/
+*.apk
+*.aab
+
+# Desktop build artefact of the Python engine (built by NDK/CMake for Android)
+app/src/main/python/libmcleveldb.so
+
+# Local synthetic test fixtures
+/tmp-mkdb*
