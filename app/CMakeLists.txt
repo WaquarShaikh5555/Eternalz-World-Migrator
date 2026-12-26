@@ -3,17 +3,17 @@ project(eternalz_mcleveldb CXX)
 
 # Builds libmcleveldb.so for arm64-v8a with the Android NDK.
 #
-# This mirrors the desktop/Termux build in cpp/build.sh exactly:
+# This mirrors the desktop/Termux build in src/main/cpp/build.sh exactly:
 #   * same source list: the target_sources(leveldb_mcpe ...) list from
 #     leveldb-mcpe/CMakeLists.txt, excluding Windows files and the
 #     zstd/zopfli/snappy compressors (Mojang worlds use raw-deflate id 4
 #     and zlib id 2; see shim.cpp),
 #   * same defines: -DOS_ANDROID -DLEVELDB_PLATFORM_POSIX -DDLLX=
 #   * C++11, position-independent code, links system zlib (-lz).
-# The vendored sources live in cpp/leveldb-mcpe (Amulet-Team/leveldb-mcpe
-# @ 4846fc72, BSD licence - see cpp/leveldb-mcpe/LICENSE).
+# The vendored sources live in src/main/cpp/leveldb-mcpe
+# (Amulet-Team/leveldb-mcpe @ 4846fc72, BSD licence - see its LICENSE).
 
-set(MCPE ${CMAKE_CURRENT_SOURCE_DIR}/cpp/leveldb-mcpe)
+set(MCPE ${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/leveldb-mcpe)
 
 set(MCLEVELDB_SOURCES
     ${MCPE}/db/builder.cc
@@ -56,7 +56,7 @@ set(MCLEVELDB_SOURCES
     ${MCPE}/util/logging.cc
     ${MCPE}/util/options.cc
     ${MCPE}/util/status.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/cpp/shim.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/main/cpp/shim.cpp
 )
 
 add_library(mcleveldb SHARED ${MCLEVELDB_SOURCES})
