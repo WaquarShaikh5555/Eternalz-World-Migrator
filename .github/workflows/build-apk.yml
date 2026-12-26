@@ -28,6 +28,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # Chaquopy may invoke the host Python during the build; pin 3.12 to
+      # match the app's Python version exactly.
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       # Install the Android command-line tools directly (pinned build,
       # long-lived URL on dl.google.com) instead of relying on a
       # third-party setup action.
@@ -61,11 +68,39 @@ jobs:
 
       - name: Generate the Gradle wrapper
         run: |
-          gradle wrapper --gradle-version 8.9 --distribution-type bin
+          set -o pipefail
+          gradle wrapper --gradle-version 8.9 --distribution-type bin 2>&1 | tee wrapper.log
           chmod +x gradlew
 
       - name: Build the APK
-        run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleDebug --stacktrace --no-daemon 2>&1 | tee build.log
+
+      # Echo the decisive lines as workflow errors so failures are
+      # diagnosable from the run summary/annotations alone.
+      - name: Surface build errors
+        if: failure()
+        run: |
+          for log in wrapper.log build.log; do
+            if [ -f "$log" ]; then
+              echo "::error::--- key lines from $log ---"
+              grep -nE "FAILURE:|What went wrong|error:|e: file|Exception|Caused by:|Could not|failed" "$log" \
+                | tail -40 | while IFS= read -r line; do echo "::error::$line"; done || true
+              echo "::error::--- last lines of $log ---"
+              tail -30 "$log" | while IFS= read -r line; do echo "::error::$line"; done || true
+            fi
+          done
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            build.log
+            wrapper.log
+          if-no-files-found: warn
 
       - name: Verify the APK contents
         run: |

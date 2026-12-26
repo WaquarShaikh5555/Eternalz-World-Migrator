@@ -19,12 +19,7 @@ object McPython {
         } catch (_: Throwable) {
             // If this fails, ping() below will report it clearly.
         }
-        val alreadyStarted = try {
-            Python.getInstance() != null
-        } catch (_: Throwable) {
-            false
-        }
-        if (!alreadyStarted) {
+        if (!Python.isStarted()) {
             Python.start(AndroidPlatform(context.applicationContext))
         }
     }

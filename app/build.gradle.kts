@@ -63,10 +63,11 @@ android {
     }
 }
 
+// Chaquopy >= 15 DSL (see chaquo.com docs): version lives on defaultConfig.
+// Stdlib only (ctypes, zipfile, hashlib, struct, fcntl): no pip packages.
 chaquopy {
-    python {
+    defaultConfig {
         version = "3.12"
-        // Stdlib only (ctypes, zipfile, hashlib, struct, fcntl): no pip packages.
     }
 }
 
