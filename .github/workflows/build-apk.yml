@@ -128,13 +128,37 @@ jobs:
         run: |
           APK=app/build/outputs/apk/debug/app-debug.apk
           ls -lh "$APK"
+          echo "--- package / SDK / ABI summary ---"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$APK" \
+            | grep -E "^package:|^sdkVersion:|^targetSdkVersion:|^native-code:" || true
           echo "--- native libraries in APK ---"
-          unzip -l "$APK" | grep -E "lib/arm64-v8a/" || true
-          if ! unzip -l "$APK" | grep -q "lib/arm64-v8a/libmcleveldb.so"; then
-            echo "ERROR: lib/arm64-v8a/libmcleveldb.so is missing from the APK"
-            exit 1
-          fi
-          echo "OK: lib/arm64-v8a/libmcleveldb.so is present"
+          unzip -l "$APK" | grep -E "lib/(arm64-v8a|x86_64)/" || true
+          for REQUIRED_LIB in \
+            "lib/arm64-v8a/libmcleveldb.so" \
+            "lib/x86_64/libmcleveldb.so"; do
+            if ! unzip -l "$APK" | grep -q "$REQUIRED_LIB"; then
+              echo "ERROR: $REQUIRED_LIB is missing from the APK"
+              exit 1
+            fi
+            echo "OK: $REQUIRED_LIB is present"
+          done
+          echo "--- APK ZIP alignment (16 KB) ---"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$APK"
+          echo "--- ELF LOAD segment alignment (must be 2**14 = 16 KB) ---"
+          OBJDUMP="$(find "$ANDROID_HOME/ndk" -name llvm-objdump -type f | head -n 1)"
+          test -n "$OBJDUMP"
+          LIBTMP="$(mktemp -d)"
+          unzip -q "$APK" 'lib/arm64-v8a/*.so' 'lib/x86_64/*.so' -d "$LIBTMP"
+          find "$LIBTMP/lib" -name '*.so' -print0 \
+            | while IFS= read -r -d '' so; do
+                echo "ELF alignment: $so"
+                "$OBJDUMP" -p "$so" | grep 'LOAD' || true
+                if "$OBJDUMP" -p "$so" | grep 'LOAD' | grep -qv 'align 2\*\*14'; then
+                  echo "ERROR: 16 KB ELF alignment is missing in $so"
+                  exit 1
+                fi
+              done
+          echo "OK: every packaged 64-bit .so is 16 KB ELF aligned"
           echo "--- APK permissions (expect none: the app is fully offline) ---"
           "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump permissions "$APK" || true
 

@@ -69,8 +69,9 @@ server-ready `.mcworld`, and plain-language error messages throughout.
 The APK is built by GitHub Actions (`.github/workflows/build-apk.yml`) on
 every push to `main`/`arena/**`: it installs JDK 17, Android SDK 35, NDK
 27.0.12077973 and CMake 3.22.1, runs `./gradlew :app:assembleDebug`, verifies
-that `lib/arm64-v8a/libmcleveldb.so` is inside the APK, and uploads the APK
-as a downloadable workflow artifact.
+that `libmcleveldb.so` is inside the APK for arm64-v8a and x86_64, checks
+16 KB ZIP/ELF native alignment, and uploads the APK as a downloadable
+workflow artifact.
 
 To build locally you need the Android SDK (API 35), NDK 27 and JDK 17:
 
@@ -80,7 +81,9 @@ gradle wrapper --gradle-version 8.9   # once, if gradlew is missing
 # APK: app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Device support: **arm64-v8a only, Android 8.0 (API 26) and newer.**
+Device support: **arm64-v8a phones (plus x86_64 emulators), Android 7.0
+(API 24) and newer.** Native libraries are built 16 KB page-aligned for
+Android 15 devices configured with 16 KB memory pages.
 
 ## Tech notes / provenance
 

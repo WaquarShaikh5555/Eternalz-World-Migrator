@@ -73,3 +73,13 @@ set_target_properties(mcleveldb PROPERTIES
     POSITION_INDEPENDENT_CODE ON)
 
 target_link_libraries(mcleveldb PRIVATE z)
+
+# Android 15 devices configured with 16 KB memory pages reject 4 KB-aligned
+# native libraries during package installation (the misleading generic
+# "App not installed" message). NDK 27 does not use 16 KB alignment by
+# default, so request it explicitly for the 64-bit ABIs.
+if(ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "x86_64")
+    target_link_options(mcleveldb PRIVATE
+        "-Wl,-z,max-page-size=16384"
+        "-Wl,-z,common-page-size=16384")
+endif()

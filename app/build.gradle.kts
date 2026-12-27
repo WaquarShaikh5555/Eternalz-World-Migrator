@@ -12,18 +12,23 @@ android {
 
     defaultConfig {
         applicationId = "com.eternalz.worldmigrator"
-        minSdk = 26
+        // Chaquopy 17 requires API 24+. API 26 needlessly excluded Android 7 devices.
+        minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
 
-        // Real phones are arm64-v8a; Chaquopy's Python 3.12 runtime is 64-bit only.
+        // Phones use arm64-v8a; x86_64 covers standard Android emulators.
+        // Chaquopy's Python 3.12 runtime is 64-bit only.
         ndk {
             abiFilters.add("arm64-v8a")
+            abiFilters.add("x86_64")
         }
         externalNativeBuild {
             cmake {
                 arguments.add("-DANDROID_STL=c++_shared")
+                // Required with NDK 27 so 64-bit .so files are 16 KB page aligned.
+                arguments.add("-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
             }
         }
     }
