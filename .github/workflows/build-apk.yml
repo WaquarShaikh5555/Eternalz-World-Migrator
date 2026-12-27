@@ -17,6 +17,8 @@ jobs:
     name: Assemble debug APK (arm64-v8a)
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: write
 
     steps:
       - name: Check out repository
