@@ -311,9 +311,10 @@ fun friendlyError(e: McException): Pair<String, String> {
                 "Stop the Bedrock server completely, then download the world again and retry. " +
                 "A running server keeps the world locked so it can be written safely."
         msg.contains("no Bedrock world") ->
-            "No Minecraft world found in that file" to
-                "Pick the .mcworld file you exported from the phone / downloaded from the " +
-                "server. A world contains a level.dat file and a db folder."
+            "This is not a complete Bedrock world" to
+                "Choose an export containing level.dat and db/CURRENT. The app copies " +
+                "the picked file and looks inside it; this is what it reported: " +
+                "(${msg.trim()})"
         e.code == "BAD_ZIP" ->
             "That file is not a readable .mcworld" to
                 "The file appears to be damaged or is not a zip archive. Export/download " +

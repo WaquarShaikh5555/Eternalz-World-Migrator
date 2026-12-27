@@ -39,23 +39,91 @@ class Abort(Exception):
     pass
 
 # ---------------------------------------------------------------- world loading
+def _ci_child(dirpath, wanted):
+    """Actual path of `wanted` inside dirpath, matched case-insensitively.
+
+    Real-world archives are not always perfectly cased (DB/current, Level.dat),
+    especially after passing through Windows tools and cloud drives. The
+    canonical Bedrock names are db/, CURRENT and level.dat; accepting case
+    variants here only widens *detection* — canonicalisation happens when a
+    world is copied/packaged by the app.
+    """
+    exact = os.path.join(dirpath, wanted)
+    if os.path.lexists(exact):
+        return exact
+    try:
+        entries = os.listdir(dirpath)
+    except OSError:
+        return None
+    want = wanted.lower()
+    for e in sorted(entries):
+        if e.lower() == want:
+            return os.path.join(dirpath, e)
+    return None
+
+def _db_dir(world_root):
+    """The actual db directory (any case) under a world root, or None."""
+    p = _ci_child(world_root, "db")
+    return p if p and os.path.isdir(p) else None
+
+def _has_current(dbdir):
+    p = _ci_child(dbdir, "CURRENT") if dbdir else None
+    return bool(p and os.path.isfile(p))
+
 def find_world(path):
+    candidates, hints = [], []
     for root, dirs, files in os.walk(path):
         dirs.sort()
-        if os.path.isfile(os.path.join(root, "db", "CURRENT")):
-            return root
-        if "CURRENT" in files and os.path.basename(root) == "db":
-            return os.path.dirname(root)
-    raise Abort("no Bedrock world (db/CURRENT) found under " + path)
+        files.sort()
+        for name in dirs + files:
+            if name.lower() in ("level.dat", "current", "db") and len(hints) < 6:
+                hints.append(os.path.relpath(os.path.join(root, name), path) if path != root else name)
+        dbdir = _db_dir(root)
+        if dbdir and _has_current(dbdir):
+            has_level = _ci_child(root, "level.dat") is not None
+            depth = os.path.relpath(root, path).count(os.sep) + 1 if os.path.relpath(root, path) != "." else 0
+            candidates.append((0 if has_level else 1, depth, root))
+    if candidates:
+        candidates.sort()
+        return candidates[0][2]
+    seen = ("; entries seen: " + ", ".join(hints)) if hints else ""
+    raise Abort("no Bedrock world (level.dat + db/CURRENT) found under " + path + seen)
+
+def _norm_arcname(name):
+    """Normalise a zip entry name to a safe relative POSIX path.
+
+    Archives produced on Windows (and by some server panels) may use
+    backslashes (db\\CURRENT), drive prefixes (C:\\world\\...) or leading
+    slashes. On Linux/Android those would otherwise extract as literal
+    filenames and the world would never be recognised. `..` components are
+    still rejected outright, and callers re-check containment, so this does
+    not weaken the traversal protection.
+    """
+    n = name.replace("\\", "/")
+    if len(n) >= 2 and n[1] == ":" and n[0].isalpha():
+        n = n[2:]
+    parts = [p for p in n.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        raise Abort("unsafe path in archive: " + name)
+    return "/".join(parts)
 
 def unzip_safe(src, dst):
+    os.makedirs(dst, exist_ok=True)
+    base = os.path.realpath(dst)
     with zipfile.ZipFile(src) as z:
-        base = os.path.realpath(dst)
         for i in z.infolist():
-            p = os.path.realpath(os.path.join(base, i.filename))
-            if p != base and not p.startswith(base + os.sep):
+            rel = _norm_arcname(i.filename)
+            if not rel:
+                continue
+            target = os.path.join(base, *rel.split("/"))
+            if target != base and not target.startswith(base + os.sep):
                 raise Abort("unsafe path in archive: " + i.filename)
-        z.extractall(dst)
+            if i.is_dir() or i.filename.endswith(("/", "\\")):
+                os.makedirs(target, exist_ok=True)
+                continue
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with z.open(i) as fin, open(target, "wb") as fout:
+                shutil.copyfileobj(fin, fout, 1024 * 1024)
 
 class World:
     """Read-only view. The db is copied to scratch space first, because merely
@@ -360,7 +428,7 @@ def backup(world_dir, out_dir):
 
 def apply_plan(world_dir, expected_before, puts, say):
     """Write to a staged copy, verify it, then swap the db folder."""
-    live = os.path.join(world_dir, "db")
+    live = _db_dir(world_dir) or os.path.join(world_dir, "db")
     stamp = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     stage, old = live + ".staging-" + stamp, live + ".pre-migration-" + stamp
     try:

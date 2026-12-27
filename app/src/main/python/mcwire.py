@@ -178,20 +178,38 @@ def _extract_world(zip_path, work_dir):
     return m.find_world(dest)
 
 
+def _canon_arc(rel):
+    """Canonical server-side names for the entries detection tolerates in
+    any case: level.dat, db/, db/CURRENT. Everything else is kept as-is."""
+    parts = rel.split("/")
+    if len(parts) == 1 and parts[0].lower() == "level.dat":
+        return "level.dat"
+    if parts and parts[0].lower() == "db":
+        if len(parts) == 2 and parts[1].lower() == "current":
+            return "db/CURRENT"
+        return "db/" + "/".join(parts[1:]) if len(parts) > 1 else "db"
+    return rel
+
+
 def _package_world(world_dir, out_zip):
     """Zip a world folder as a server-ready .mcworld: level.dat at the zip
     root, and none of the migration staging/backup folders."""
     root = m.find_world(world_dir)
-    if not os.path.isfile(os.path.join(root, "level.dat")):
+    if m._ci_child(root, "level.dat") is None:
         raise m.Abort("world folder has no level.dat at its root; refusing to package it")
     if os.path.exists(out_zip):
         os.remove(out_zip)
+    seen = set()
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as z:
         for rel, p in m.files_under(root):
             parts = rel.split("/")
             if any(marker in part for part in parts for marker in SKIP_MARKERS):
                 continue
-            z.write(p, rel)
+            arc = _canon_arc(rel)
+            if arc in seen:
+                continue
+            seen.add(arc)
+            z.write(p, arc)
     with zipfile.ZipFile(out_zip) as z:
         if "level.dat" not in z.namelist():
             raise m.Abort("packaged world is missing level.dat at the zip root")
