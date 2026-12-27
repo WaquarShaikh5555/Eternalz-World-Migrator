@@ -59,6 +59,7 @@ data class PlayerRecord(
     val kind: String, // "local" (~local_player) or "server" (player_server_<uuid>)
     val summary: Summary,
     val pointers: List<String>,
+    val name: String? = null, // gamertag when the world files carry one
     val isNew: Boolean = false,
 ) {
     val level: Int? get() = summary.level
@@ -77,11 +78,21 @@ data class CompareInfo(
     val afterRecords: List<PlayerRecord>,
     val newKeys: Set<String>,
     val worldsEqual: Boolean,
+    // Automatic matching decided by the engine: (original key -> server key)
+    // pairs to migrate, server keys that may be overwritten because the
+    // server copy is an empty shell, and records already correct as-is.
+    val autoMappings: List<Pair<String, String>>,
+    val autoOverwrite: List<String>,
+    val alreadyDone: Set<String>,
+    val unmatchedNew: Int,
+    val unmatchedSources: Int,
 )
 
 data class PlanPair(
     val sourceKey: String,
     val targetKey: String,
+    val sourceName: String? = null,
+    val targetName: String? = null,
     val source: Summary,
     val targetNow: Summary,
     val result: Summary,
@@ -161,6 +172,12 @@ object McBridge {
         val newKeys = jo.stringList("newKeys").toSet()
         fun mark(records: List<PlayerRecord>) =
             records.map { if (it.key in newKeys) it.copy(isNew = true) else it }
+        val auto = mutableListOf<Pair<String, String>>()
+        val autoArr = jo.optJSONArray("autoMappings") ?: JSONArray()
+        for (i in 0 until autoArr.length()) {
+            val pair = autoArr.optJSONArray(i) ?: continue
+            if (pair.length() == 2) auto += pair.optString(0) to pair.optString(1)
+        }
         CompareInfo(
             beforeVersion = jo.intList("beforeVersion"),
             afterVersion = jo.intList("afterVersion"),
@@ -168,6 +185,11 @@ object McBridge {
             afterRecords = mark(jo.recordList("afterRecords")),
             newKeys = newKeys,
             worldsEqual = jo.optBoolean("worldsEqual"),
+            autoMappings = auto,
+            autoOverwrite = jo.stringList("autoOverwrite"),
+            alreadyDone = jo.stringList("alreadyDone").toSet(),
+            unmatchedNew = jo.optInt("unmatchedNew"),
+            unmatchedSources = jo.optInt("unmatchedSources"),
         )
     }
 
@@ -185,6 +207,8 @@ object McBridge {
             pairs += PlanPair(
                 sourceKey = p.getString("sourceKey"),
                 targetKey = p.getString("targetKey"),
+                sourceName = p.optStringOrNull("sourceName"),
+                targetName = p.optStringOrNull("targetName"),
                 source = p.getJSONObject("source").toSummary(),
                 targetNow = p.getJSONObject("targetNow").toSummary(),
                 result = p.getJSONObject("result").toSummary(),
@@ -257,6 +281,9 @@ object McBridge {
 }
 
 // ----------------------------------------------------------------- JSON utils
+private fun JSONObject.optStringOrNull(name: String): String? =
+    if (isNull(name)) null else optString(name).ifEmpty { null }
+
 private fun JSONObject.stringList(name: String): List<String> {
     val arr = optJSONArray(name) ?: return emptyList()
     return List(arr.length()) { arr.optString(it) }
@@ -293,6 +320,7 @@ private fun JSONObject.recordList(name: String): List<PlayerRecord> {
             kind = r.optString("kind"),
             summary = r.toSummary(),
             pointers = r.stringList("pointers"),
+            name = r.optStringOrNull("name"),
         )
     }
 }

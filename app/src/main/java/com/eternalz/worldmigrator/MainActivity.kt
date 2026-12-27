@@ -41,7 +41,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Step { START, INSTRUCTIONS, MATCH, PREVIEW, DONE }
+private enum class Step { START, INSTRUCTIONS, PREVIEW, DONE }
 
 private fun displayName(context: Context, uri: Uri): String {
     var name: String? = null
@@ -60,9 +60,18 @@ private fun copyUriToFile(context: Context, uri: Uri, dest: File) {
     input.use { from -> dest.outputStream().use { to -> from.copyTo(to) } }
 }
 
-private fun labelFor(key: String): String =
-    if (key == "~local_player") "Me (host on the phone world)"
-    else "player_server_" + key.removePrefix("player_server_").take(13) + "…"
+/**
+ * Human label for a player record: their gamertag when the world files
+ * carry one, "You (phone world)" for the phone-host record, otherwise a
+ * plain Player 1 / Player 2 / … in record order. Raw record keys
+ * (player_server_<uuid>…) are never shown to the user.
+ */
+private fun recordLabel(records: List<PlayerRecord>, key: String): String {
+    val idx = records.indexOfFirst { it.key == key }
+    records.getOrNull(idx)?.name?.let { return it }
+    if (key == "~local_player") return "You (phone world)"
+    return "Player ${if (idx >= 0) idx + 1 else 1}"
+}
 
 private fun fmt(d: Double?): String =
     d?.let { String.format(Locale.US, "%.2f", it) } ?: "?"
@@ -76,32 +85,6 @@ private fun SectionTitle(text: String) {
 private fun InfoCard(text: String) {
     Card(Modifier.fillMaxWidth()) {
         Text(text, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
-    }
-}
-
-@Composable
-private fun RadioRow(
-    text: String,
-    selected: Boolean,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().clickable(enabled = enabled) { onClick() },
-    ) {
-        RadioButton(selected = selected, onClick = onClick, enabled = enabled)
-        Text(text, style = MaterialTheme.typography.bodyMedium)
-    }
-}
-
-@Composable
-private fun ItemBlock(title: String, items: List<String>) {
-    if (items.isEmpty()) {
-        Text("$title: empty", style = MaterialTheme.typography.bodyMedium)
-    } else {
-        Text("$title (${items.size}):", fontWeight = FontWeight.SemiBold)
-        Text(items.joinToString("\n"), style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -120,10 +103,17 @@ private fun MigratorApp() {
     var serverPath by remember { mutableStateOf<String?>(null) }
     var serverName by remember { mutableStateOf<String?>(null) }
     var compare by remember { mutableStateOf<CompareInfo?>(null) }
-    val mappings = remember { mutableStateMapOf<String, String>() }
+    // Automatic matching decided by the engine (see mcwire._auto_mappings).
+    // There is deliberately no manual picker: the user never chooses who
+    // is who, so data cannot be swapped onto the wrong player by a tap.
+    var autoPairs by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var autoOverwrite by remember { mutableStateOf<List<String>>(emptyList()) }
     var joinedDone by remember { mutableStateOf(false) }
     var allowOverwrite by remember { mutableStateOf(false) }
-    var allowVersionMismatch by remember { mutableStateOf(false) }
+    var previewAllowVersion by remember { mutableStateOf(false) }
+    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var updateBusy by remember { mutableStateOf(false) }
+    var updateMessage by remember { mutableStateOf<String?>(null) }
     var plan by remember { mutableStateOf<PlanInfo?>(null) }
     var offerOverwrite by remember { mutableStateOf(false) }
     var showApplyConfirm by remember { mutableStateOf(false) }
@@ -181,25 +171,46 @@ private fun MigratorApp() {
         }
     }
 
-    fun selectedPairs(): List<Pair<String, String>> =
-        mappings.entries.filter { it.value.isNotEmpty() }.map { it.value to it.key }
+    fun payloadFor(pairs: List<Pair<String, String>>, allowVersion: Boolean, confirm: String? = null): String =
+        McBridge.mappingsPayload(
+            mappings = pairs,
+            allowOverwrite = if (allowOverwrite) pairs.map { it.second } else autoOverwrite,
+            allowVersionMismatch = allowVersion,
+            confirmPlanId = confirm,
+        )
 
-    fun runPreview() {
+    suspend fun buildPreviewNow() {
         val src = originalPath ?: return
         val tgt = serverPath ?: return
-        val pairs = selectedPairs()
+        val pairs = autoPairs
+        if (pairs.isEmpty()) return
+        try {
+            var allowVersion = false
+            plan = try {
+                McBridge.buildPreview(src, tgt, payloadFor(pairs, false), scratchDirPath())
+            } catch (e: McException) {
+                // Older-record formats are still migrated record-by-record;
+                // only the level.dat version stamp differs. Retry once
+                // with the mismatch allowed instead of dead-ending the user.
+                if (e.message?.contains("version", ignoreCase = true) == true) {
+                    allowVersion = true
+                    McBridge.buildPreview(src, tgt, payloadFor(pairs, true), scratchDirPath())
+                } else {
+                    throw e
+                }
+            }
+            previewAllowVersion = allowVersion
+            step = Step.PREVIEW
+        } catch (e: Exception) {
+            failAny(e)
+        }
+    }
+
+    fun runPreview() {
         scope.launch {
-            busy = "Building the preview (dry run — nothing is changed yet)…"
+            busy = "Working out who is who and building the preview…"
             try {
-                val payload = McBridge.mappingsPayload(
-                    mappings = pairs,
-                    allowOverwrite = if (allowOverwrite) pairs.map { it.second } else emptyList(),
-                    allowVersionMismatch = allowVersionMismatch,
-                )
-                plan = McBridge.buildPreview(src, tgt, payload, scratchDirPath())
-                step = Step.PREVIEW
-            } catch (e: Exception) {
-                failAny(e)
+                buildPreviewNow()
             } finally {
                 busy = null
             }
@@ -210,16 +221,11 @@ private fun MigratorApp() {
         val p = plan ?: return
         val src = originalPath ?: return
         val tgt = serverPath ?: return
-        val pairs = selectedPairs()
+        val pairs = autoPairs
         scope.launch {
             busy = "Backing up the server world, then applying… big worlds can take a minute."
             try {
-                val payload = McBridge.mappingsPayload(
-                    mappings = pairs,
-                    allowOverwrite = if (allowOverwrite) pairs.map { it.second } else emptyList(),
-                    allowVersionMismatch = allowVersionMismatch,
-                    confirmPlanId = p.planId,
-                )
+                val payload = payloadFor(pairs, previewAllowVersion, confirm = p.planId)
                 val res = McBridge.applyMigration(
                     sourcePath = src,
                     serverZipPath = tgt,
@@ -253,10 +259,11 @@ private fun MigratorApp() {
         serverPath = null
         serverName = null
         compare = null
-        mappings.clear()
+        autoPairs = emptyList()
+        autoOverwrite = emptyList()
         joinedDone = false
         allowOverwrite = false
-        allowVersionMismatch = false
+        previewAllowVersion = false
         plan = null
         applyResult = null
         doneOutputPath = null
@@ -266,6 +273,18 @@ private fun MigratorApp() {
         sessionDir = null
         if (old != null) {
             scope.launch { withContext(Dispatchers.IO) { old.deleteRecursively() } }
+        }
+    }
+
+    // Silent update check once per launch. Any failure (offline, GitHub
+    // unreachable) simply means no popup — migrating worlds never needs
+    // the network.
+    LaunchedEffect(Unit) {
+        val info = UpdateChecker.checkForUpdate(context)
+        if (info != null) {
+            val dismissed = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
+                .getString("dismissed", null)
+            if (dismissed != info.version) updateInfo = info
         }
     }
 
@@ -317,22 +336,23 @@ private fun MigratorApp() {
                     serverPath = dest.path
                     serverName = name
                     compare = cmp
-                    mappings.clear()
-                    // Only genuinely NEW server records are match targets.
-                    // Records that exist on both sides with the same key are
-                    // already migrated — offering them as targets (as before)
-                    // invited wrong overwrites like ~local_player -> a
-                    // friend's existing record.
-                    val newTargets = cmp.afterRecords.filter { it.isNew }
-                    newTargets.forEach { mappings[it.key] = "" }
-                    // Unambiguous auto-match: exactly one NEW record and
-                    // exactly one player in the original world (the usual
-                    // single-player case). With more players we never guess.
-                    if (newTargets.size == 1 && cmp.beforeRecords.size == 1) {
-                        mappings[newTargets[0].key] = cmp.beforeRecords[0].key
-                    }
+                    // The engine has already matched everyone itself
+                    // (exact account matches, pointer identity, then
+                    // one-to-one elimination). No picking screen: the user
+                    // can no longer swap two players' data by tapping the
+                    // wrong row, and the engine still refuses duplicate or
+                    // protected-record mappings as a backstop.
+                    autoPairs = cmp.autoMappings
+                    autoOverwrite = cmp.autoOverwrite
+                    allowOverwrite = false
+                    previewAllowVersion = false
                     plan = null
-                    step = Step.MATCH
+                    if (cmp.autoMappings.isNotEmpty()) {
+                        busy = "Matching every player automatically…"
+                        buildPreviewNow()
+                    } else {
+                        step = Step.PREVIEW
+                    }
                 }
             } catch (e: Exception) {
                 failAny(e)
@@ -479,7 +499,7 @@ private fun MigratorApp() {
                                     )
                                     info.records.forEach { r ->
                                         Text(
-                                            "• ${labelFor(r.key)} — level ${r.level ?: "?"}, " +
+                                            "• ${recordLabel(info.records, r.key)} — level ${r.level ?: "?"}, " +
                                                 r.summary.countsText(),
                                             style = MaterialTheme.typography.bodySmall,
                                         )
@@ -568,27 +588,55 @@ private fun MigratorApp() {
                         ) { Text("← Back") }
                     }
 
-                    Step.MATCH -> {
-                        val cmp = compare
-                        SectionTitle("3. Who is who on the server?")
-                        if (cmp == null) {
-                            Text("No comparison yet.")
-                        } else if (cmp.worldsEqual) {
-                            Card(Modifier.fillMaxWidth()) {
-                                Column(
-                                    Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        "This file is still your original world",
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                    Text("Its player data is identical to your phone world — the server hasn't added anyone yet.")
-                                    Text("1. Upload it to your host and start the server.")
-                                    Text("2. Join once. Pick nothing up.")
-                                    Text("3. Leave, then stop the server fully.")
-                                    Text("4. Download the world again and pick that file below.")
+                    Step.PREVIEW -> {
+                        val p = plan
+                        SectionTitle("3. Check, then tap Apply")
+                        if (p == null) {
+                            val cmp = compare
+                            if (cmp != null && cmp.worldsEqual) {
+                                Card(Modifier.fillMaxWidth()) {
+                                    Column(
+                                        Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            "This file is still your original world",
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                        Text("Its player data is identical to your phone world — the server hasn't added anyone yet.")
+                                        Text("1. Upload it to your host and start the server.")
+                                        Text("2. Join once. Pick nothing up.")
+                                        Text("3. Leave, then stop the server fully.")
+                                        Text("4. Download the world and pick that file below.")
+                                    }
+                                }
+                            } else {
+                                Card(Modifier.fillMaxWidth()) {
+                                    Column(
+                                        Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text("Nothing to fix yet", fontWeight = FontWeight.Bold)
+                                        val doneNames = if (cmp != null) {
+                                            cmp.alreadyDone.map { recordLabel(cmp.afterRecords, it) }
+                                        } else {
+                                            emptyList()
+                                        }
+                                        if (doneNames.isNotEmpty()) {
+                                            Text("✓ Already correct on the server: ${doneNames.joinToString(", ")}")
+                                        }
+                                        if (cmp != null && cmp.unmatchedNew > 0) {
+                                            Text(
+                                                "The server created ${cmp.unmatchedNew} new player record(s), but the files contain no account link to tell who's who, so the app didn't guess. Nothing was changed."
+                                            )
+                                        } else {
+                                            Text("No new player record was created on the server yet. If you still spawn with an empty inventory:")
+                                            Text("1. Join the server once. Pick nothing up.")
+                                            Text("2. Leave, then stop the server fully.")
+                                            Text("3. Download the world again and pick that file below.")
+                                        }
+                                    }
                                 }
                             }
                             Button(
@@ -602,218 +650,31 @@ private fun MigratorApp() {
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text("← Back to the steps") }
                         } else {
-                            val newTargets = cmp.afterRecords.filter { it.isNew }
-                            val alreadyThere = cmp.afterRecords.filter {
-                                it.kind == "server" && !it.isNew
-                            }
-                            val autoMatched = newTargets.size == 1 && cmp.beforeRecords.size == 1
-
-                            if (alreadyThere.isNotEmpty()) {
-                                SectionTitle("Already on the server ✓")
-                                for (r in alreadyThere) {
-                                    Card(Modifier.fillMaxWidth()) {
-                                        Column(Modifier.padding(12.dp)) {
-                                            Text(
-                                                "✓ ${labelFor(r.key)}",
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                            Text(
-                                                "Level ${r.level ?: "?"} · ${r.summary.countsText()}",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (newTargets.isEmpty()) {
-                                Card(Modifier.fillMaxWidth()) {
-                                    Column(
-                                        Modifier.padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text("No new player on the server yet", fontWeight = FontWeight.Bold)
-                                        Text("If you still spawn with an empty inventory, the server hasn't created your player record yet:")
-                                        Text("1. Join the server once. Pick nothing up.")
-                                        Text("2. Leave, then stop the server fully.")
-                                        Text("3. Download the world again and pick that file below.")
-                                    }
-                                }
-                                Button(
-                                    onClick = { pickServer.launch(arrayOf("*/*")) },
-                                    enabled = busy == null,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) { Text("Pick the downloaded server world…") }
-                                OutlinedButton(
-                                    onClick = { step = Step.INSTRUCTIONS },
-                                    enabled = busy == null,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) { Text("← Back to the steps") }
-                            } else {
-                                Text("NEW — created by the server when someone joined. Tap who it belongs to:")
-                                for (target in newTargets) {
-                                    Card(Modifier.fillMaxWidth()) {
-                                        Column(Modifier.padding(16.dp)) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(
-                                                    labelFor(target.key),
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                Text(
-                                                    "NEW",
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    fontWeight = FontWeight.Bold,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                )
-                                            }
-                                            Text(
-                                                "Level ${target.level ?: "?"} • " +
-                                                    target.summary.countsText(),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                            Text(
-                                                target.key,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                            if (autoMatched) {
-                                                Text(
-                                                    "Auto-matched (only one NEW player) — change it if that's wrong.",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                )
-                                            }
-                                            RadioRow(
-                                                text = "Not mine — leave unchanged",
-                                                selected = mappings[target.key].isNullOrEmpty(),
-                                            ) { mappings[target.key] = "" }
-                                            for (src in cmp.beforeRecords) {
-                                                val takenByOther = mappings.entries.any {
-                                                    it.key != target.key && it.value == src.key
-                                                }
-                                                RadioRow(
-                                                    text = "${labelFor(src.key)} — level " +
-                                                        "${src.level ?: "?"}, ${src.summary.countsText()}",
-                                                    selected = mappings[target.key] == src.key,
-                                                    enabled = !takenByOther,
-                                                ) { mappings[target.key] = src.key }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Card(Modifier.fillMaxWidth()) {
-                                    Column(Modifier.padding(16.dp)) {
-                                        Text("Advanced options", fontWeight = FontWeight.SemiBold)
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Switch(
-                                                checked = allowVersionMismatch,
-                                                onCheckedChange = { allowVersionMismatch = it },
-                                            )
-                                            Column(Modifier.padding(start = 8.dp)) {
-                                                Text("Allow different world versions")
-                                                Text(
-                                                    "Only if the server is older. Updating it is safer.",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                )
-                                            }
-                                        }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Switch(
-                                                checked = allowOverwrite,
-                                                onCheckedChange = { allowOverwrite = it },
-                                            )
-                                            Column(Modifier.padding(start = 8.dp)) {
-                                                Text("Overwrite records that already have items/XP")
-                                                Text(
-                                                    "Only if you picked something up after joining.",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-
-                                val selectedCount = mappings.values.count { it.isNotEmpty() }
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    OutlinedButton(
-                                        onClick = { step = Step.INSTRUCTIONS },
-                                        enabled = busy == null,
-                                    ) { Text("← Back") }
-                                    Button(
-                                        onClick = { runPreview() },
-                                        enabled = busy == null && selectedCount > 0,
-                                    ) { Text("Preview changes ($selectedCount)") }
-                                }
-                            }
-                        }
-                    }
-
-                    Step.PREVIEW -> {
-                        val p = plan
-                        SectionTitle("4. Preview — nothing has changed yet")
-                        if (p == null) {
-                            Text("No preview yet. Go back and choose at least one match.")
-                        } else {
                             Text(
-                                "Check everything. Tap Apply only if it looks right — " +
-                                    "a backup is saved first, and nothing changes until you confirm.",
+                                "Tap Apply only if this looks right. A backup is saved first, and nothing changes until you confirm.",
                                 style = MaterialTheme.typography.bodyMedium,
                             )
-                            for (pair in p.pairs) {
+                            p.pairs.forEachIndexed { idx, pair ->
                                 Card(Modifier.fillMaxWidth()) {
                                     Column(
                                         Modifier.padding(16.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         Text(
-                                            "${labelFor(pair.sourceKey)} → ${labelFor(pair.targetKey)}",
+                                            pair.targetName ?: pair.sourceName ?: "Player ${idx + 1}",
                                             fontWeight = FontWeight.SemiBold,
                                         )
-                                        Text(pair.targetKey, style = MaterialTheme.typography.bodySmall)
+                                        Text("Gets their original items, XP and position back ✓")
                                         Text(
-                                            "Level: ${pair.targetNow.level ?: "?"} (server now) → " +
-                                                "${pair.result.level ?: "?"} (after) — yours was " +
-                                                "${pair.source.level ?: "?"}",
+                                            "Level ${pair.result.level ?: "?"} • ${pair.result.countsText()}",
+                                            style = MaterialTheme.typography.bodyMedium,
                                         )
+                                        Text("Position: ${pair.result.posText()}")
                                         Text(
-                                            "XP progress after: ${fmt(pair.result.progress)} • " +
-                                                "Dimension: ${pair.result.dimension ?: "?"}",
-                                        )
-                                        Text("Position after: ${pair.result.posText()}")
-                                        Text(
-                                            "Items after: ${pair.result.countsText()} " +
-                                                "(server had ${pair.targetNow.countsText()})",
-                                        )
-                                        ItemBlock("Inventory", pair.result.inventory)
-                                        ItemBlock("Armour", pair.result.armor)
-                                        ItemBlock("Offhand", pair.result.offhand)
-                                        ItemBlock("Ender chest", pair.result.enderChest)
-                                        if (pair.copiedTags.isNotEmpty()) {
-                                            Text(
-                                                "Taken from your original (${pair.copiedTags.size}): " +
-                                                    pair.copiedTags.joinToString(", "),
-                                                style = MaterialTheme.typography.bodySmall,
-                                            )
-                                        }
-                                        if (pair.keptTags.isNotEmpty()) {
-                                            Text(
-                                                "Kept from the server record: " +
-                                                    pair.keptTags.joinToString(", "),
-                                                style = MaterialTheme.typography.bodySmall,
-                                            )
-                                        }
-                                        if (pair.droppedTags.isNotEmpty()) {
-                                            Text(
-                                                "Removed (your original has none): " +
-                                                    pair.droppedTags.joinToString(", "),
-                                                style = MaterialTheme.typography.bodySmall,
-                                            )
-                                        }
-                                        Text(
-                                            "Server-only tags left alone: ${pair.serverOnlyTags.size}",
+                                            "On the server now: level ${pair.targetNow.level ?: "?"}, " +
+                                                pair.targetNow.countsText(),
                                             style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                         pair.warnings.forEach { w ->
                                             Text(
@@ -825,33 +686,24 @@ private fun MigratorApp() {
                                     }
                                 }
                             }
-
-                            Card(Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(16.dp)) {
-                                    Text("Pets, leads & villages", fontWeight = FontWeight.SemiBold)
-                                    if (p.ownerChangedRecords > 0) {
-                                        Text(
-                                            "${p.ownerChangedRecords} record(s) will be repointed " +
-                                                "to the new server IDs so pets and leads stay yours:",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                        )
-                                        p.ownerRecords.forEach { rec ->
-                                            Text("• $rec", style = MaterialTheme.typography.bodySmall)
+                            val cmp = compare
+                            if (cmp != null && cmp.alreadyDone.isNotEmpty()) {
+                                Card(Modifier.fillMaxWidth()) {
+                                    Column(Modifier.padding(16.dp)) {
+                                        Text("Already correct — left as they are ✓", fontWeight = FontWeight.SemiBold)
+                                        cmp.alreadyDone.forEach { k ->
+                                            Text("• ${recordLabel(cmp.afterRecords, k)}")
                                         }
-                                    } else {
-                                        Text(
-                                            "No pet, lead or village references need changing.",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                        )
                                     }
                                 }
                             }
-
-                            InfoCard(
-                                "Untouched: all other player records, every pointer record, " +
-                                    "~local_player, blocks and chunks. No player records are " +
-                                    "created or deleted. Unmapped players are never changed."
-                            )
+                            if (p.ownerChangedRecords > 0) {
+                                Text(
+                                    "Pets and leads will stay with their owners ✓",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                            InfoCard("Everyone else stays exactly as they are. No player records are created or deleted.")
 
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(checked = showDetails, onCheckedChange = { showDetails = it })
@@ -867,13 +719,13 @@ private fun MigratorApp() {
 
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 OutlinedButton(
-                                    onClick = { step = Step.MATCH },
+                                    onClick = { step = Step.INSTRUCTIONS },
                                     enabled = busy == null,
-                                ) { Text("← Back to matching") }
+                                ) { Text("← Different file") }
                                 Button(
                                     onClick = { showApplyConfirm = true },
                                     enabled = busy == null,
-                                ) { Text("Apply migration…") }
+                                ) { Text("Apply ✓") }
                             }
                         }
                     }
@@ -952,15 +804,12 @@ private fun MigratorApp() {
     if (offerOverwrite) {
         AlertDialog(
             onDismissRequest = { offerOverwrite = false },
-            title = { Text("That server record already has items or XP") },
+            title = { Text("This player already has items on the server") },
             text = {
                 Text(
-                    "This usually means something was picked up after joining the " +
-                        "server. If you are certain this is the right player, allow " +
-                        "overwriting — its current server items will be replaced by " +
-                        "your original ones. When in doubt, press Cancel, re-download " +
-                        "a fresh server world (join, pick nothing up, stop, download), " +
-                        "and try again."
+                    "That usually means something was picked up after joining. " +
+                        "Replace it with the phone version? The current server " +
+                        "items for this player would be replaced."
                 )
             },
             confirmButton = {
@@ -968,10 +817,72 @@ private fun MigratorApp() {
                     offerOverwrite = false
                     allowOverwrite = true
                     runPreview()
-                }) { Text("Allow overwriting") }
+                }) { Text("Replace") }
             },
             dismissButton = {
                 TextButton(onClick = { offerOverwrite = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    updateInfo?.let { info ->
+        AlertDialog(
+            onDismissRequest = {
+                if (!updateBusy) {
+                    context.getSharedPreferences("updates", Context.MODE_PRIVATE)
+                        .edit().putString("dismissed", info.version).apply()
+                    updateInfo = null
+                    updateMessage = null
+                }
+            },
+            title = { Text("Update available") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Version ${info.version} is ready" +
+                            (if (info.sizeBytes > 0) " (${info.sizeBytes / (1024 * 1024)} MB)" else "") +
+                            ". It downloads and installs over this app — nothing is deleted."
+                    )
+                    if (updateBusy) Text("Downloading…")
+                    updateMessage?.let { Text(it) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !updateBusy,
+                    onClick = {
+                        scope.launch {
+                            updateBusy = true
+                            updateMessage = null
+                            try {
+                                val apk = UpdateChecker.download(context, info)
+                                if (UpdateChecker.install(context, apk)) {
+                                    updateInfo = null
+                                } else {
+                                    updateMessage =
+                                        "Android needs your permission to install updates. " +
+                                            "Tap Allow there, then tap Install update again."
+                                }
+                            } catch (e: Exception) {
+                                updateMessage =
+                                    "Download failed — check your connection and tap Install update again."
+                            } finally {
+                                updateBusy = false
+                            }
+                        }
+                    },
+                ) { Text(if (updateBusy) "Downloading…" else "Install update") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !updateBusy,
+                    onClick = {
+                        context.getSharedPreferences("updates", Context.MODE_PRIVATE)
+                            .edit().putString("dismissed", info.version).apply()
+                        updateInfo = null
+                        updateMessage = null
+                    },
+                ) { Text("Later") }
             },
         )
     }

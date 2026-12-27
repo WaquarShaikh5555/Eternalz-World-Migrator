@@ -15,8 +15,8 @@ android {
         // Chaquopy 17 requires API 24+. API 26 needlessly excluded Android 7 devices.
         minSdk = 24
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.0.4"
+        versionCode = 6
+        versionName = "1.0.5"
 
         // Phones use arm64-v8a; x86_64 covers standard Android emulators.
         // Chaquopy's Python 3.12 runtime is 64-bit only.
@@ -33,7 +33,26 @@ android {
         }
     }
 
+    // One stable signing key for every build (including debug), committed
+    // on purpose: the in-app updater downloads the next APK and installs
+    // it over the current one, which Android only allows when the signing
+    // certificate is unchanged. CI debug keys differ per run, so without
+    // this every update would need an uninstall first. This key only ever
+    // signs this sideloaded app; see README.
+    signingConfigs {
+        create("release") {
+            storeFile = file("../signing/release.keystore")
+            storePassword = "eternalz-release"
+            keyAlias = "eternalz"
+            keyPassword = "eternalz-release"
+            storeType = "PKCS12"
+        }
+    }
+
     buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("release")
+        }
         release {
             // Chaquopy + reflection-heavy Python stack: no shrinking for now.
             isMinifyEnabled = false

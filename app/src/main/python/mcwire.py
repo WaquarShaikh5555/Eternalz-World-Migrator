@@ -168,13 +168,213 @@ def _summary_dict(c):
     return out
 
 
-def _record_info(world, key):
+def _record_info(world, key, names=None):
     c = world.player(key)[1]
     info = _summary_dict(c)
     info["key"] = key.decode()
     info["kind"] = "local" if key == m.LOCAL else "server"
     info["pointers"] = [p.decode() for p, sid in world.pointers().items() if sid == key]
+    # Best-effort gamertag (see _world_names); None when the world files
+    # carry no name for this player — the UI then shows "Player N".
+    info["name"] = (names or {}).get(key)
     return info
+
+
+def _str_val(c, name):
+    v = m.val(c, name)
+    return v.decode("utf-8", "replace") if isinstance(v, bytes) else None
+
+
+def _pointer_rows(world):
+    """(pointer_key, ServerId, MsaId, SelfSignedId) for every pointer record,
+    parsed raw (migrate.pointers() drops records with an empty ServerId,
+    but those leftover pointers are exactly how the phone host's identity
+    can still be present in a phone export)."""
+    rows = []
+    for k, v in world.kv.items():
+        if k.startswith(b"player_") and not k.startswith(m.PS):
+            try:
+                c = nbt.loads(v)[1]
+            except nbt.NBTError:
+                continue
+            rows.append((k, _str_val(c, "ServerId"), _str_val(c, "MsaId"),
+                         _str_val(c, "SelfSignedId")))
+    return rows
+
+
+def _find_json(world, filename):
+    for base in (world.dir, os.path.dirname(world.dir)):
+        try:
+            entries = os.listdir(base)
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.lower() == filename:
+                path = os.path.join(base, entry)
+                if os.path.isfile(path):
+                    try:
+                        with open(path, encoding="utf-8") as f:
+                            return json.load(f)
+                    except Exception:
+                        return None
+    return None
+
+
+def _world_names(world):
+    """record key -> gamertag, best effort. World files normally store no
+    gamertag at all: the one place BDS writes it is whitelist.json
+    (xuid -> name), resolved through the pointer records' MsaId. As a
+    fallback, a name-like string tag stored in the player record itself
+    (PlayerName/Gamertag/...) is used. Anything else -> no name, and the
+    UI falls back to Player 1/2/3 in record order."""
+    names = {}
+    whitelist = _find_json(world, "whitelist.json")
+    if isinstance(whitelist, list):
+        xuid_to_name = {}
+        for e in whitelist:
+            if isinstance(e, dict) and e.get("xuid") and e.get("name"):
+                xuid_to_name[str(e["xuid"])] = str(e["name"])
+        if xuid_to_name:
+            for _pk, sid, msa, _ss in _pointer_rows(world):
+                if sid and msa in xuid_to_name:
+                    names[sid.encode()] = xuid_to_name[msa]
+    for k in world.records():
+        if k in names:
+            continue
+        try:
+            c = world.player(k)[1]
+        except Exception:
+            continue
+        for tag in ("PlayerName", "Gamertag", "DisplayName", "name", "Name"):
+            v = _str_val(c, tag)
+            if v:
+                v = v.strip()
+                if 1 <= len(v) <= 32 and ":" not in v and all(ch.isprintable() for ch in v):
+                    names[k] = v
+                break
+    return names
+
+
+def _operator_xuids(world):
+    data = _find_json(world, "permissions.json")
+    out = set()
+    if isinstance(data, list):
+        for e in data:
+            if (isinstance(e, dict) and str(e.get("permission", "")).lower() == "operator"
+                    and e.get("xuid")):
+                out.add(str(e["xuid"]))
+    return out
+
+
+def _auto_mappings(before, after):
+    """Decide every mapping automatically — no user picking, ever.
+
+    1. Same-key records exist in both worlds (the player was carried over
+       with the uploaded world): already correct, left alone — unless the
+       server copy is an empty shell while the original has items.
+    2. Pointer identity (MsaId/SelfSignedId, plus the XUID->UUID derivation
+       the engine already uses as a lookup hint) links a remaining original
+       player to exactly one new server record.
+    3. The BDS operator list (permissions.json) identifies the host when a
+       single original player remains.
+    4. One-to-one elimination: one unmatched original player and one
+       unmatched new server record must belong to each other.
+    Anything still ambiguous is NOT guessed: it stays unmatched and the
+    engine's own duplicate/protection refusals remain as the backstop.
+    """
+    b_keys, a_keys = set(before.records()), set(after.records())
+    pairs, overwrite, done = [], [], []
+    used_src, used_tgt = set(), set()
+
+    for k in sorted((b_keys & a_keys) - {m.LOCAL}):
+        used_src.add(k)
+        used_tgt.add(k)
+        if before.kv[k] == after.kv[k]:
+            done.append(k)
+            continue
+        bs = _summary_dict(before.player(k)[1])
+        as_ = _summary_dict(after.player(k)[1])
+        if bs["itemsTotal"] > 0 and as_["itemsTotal"] == 0 and not as_["level"]:
+            pairs.append((k, k))
+            overwrite.append(k.decode())
+        else:
+            done.append(k)
+
+    remaining_src = [k for k in sorted(b_keys - used_src)]
+    remaining_tgt = [k for k in sorted(a_keys - used_tgt) if k.startswith(m.PS)]
+
+    def id_map(world, wanted, local_key):
+        world_records = set(world.records())
+        mp = {}
+        for _pk, sid, msa, ss in _pointer_rows(world):
+            sid_b = sid.encode() if sid else None
+            if sid_b is not None and sid_b in wanted:
+                tgt = sid_b
+            elif local_key is not None and (sid_b is None or sid_b not in world_records):
+                tgt = local_key  # leftover pointer: the phone host's identity
+            else:
+                continue
+            for ident in (msa, ss):
+                if ident:
+                    mp.setdefault(ident, set()).add(tgt)
+        return mp
+
+    local_remaining = m.LOCAL if m.LOCAL in remaining_src else None
+    b_id = id_map(before, set(remaining_src), local_remaining)
+    a_id = id_map(after, set(remaining_tgt), None)
+
+    proposals = {}
+    for ident, srcs in b_id.items():
+        tgts = set(a_id.get(ident, ()))
+        if ident.isdigit():
+            derived = b"player_server_" + m.xuid_uuid(ident).encode()
+            if derived in remaining_tgt:
+                tgts.add(derived)
+        for s in srcs:
+            proposals.setdefault(s, set()).update(tgts)
+    claims = {}
+    for s, ts in proposals.items():
+        for t in ts:
+            claims.setdefault(t, set()).add(s)
+    for s in sorted(proposals):
+        ok = {t for t in proposals[s]
+              if len(claims[t]) == 1 and t in remaining_tgt and t not in used_tgt}
+        if len(ok) == 1:
+            t = next(iter(ok))
+            pairs.append((s, t))
+            used_src.add(s)
+            used_tgt.add(t)
+    remaining_src = [k for k in remaining_src if k not in used_src]
+    remaining_tgt = [k for k in remaining_tgt if k not in used_tgt]
+
+    if len(remaining_src) == 1 and remaining_tgt:
+        ops = _operator_xuids(after)
+        if ops:
+            op_targets = [
+                t for t in remaining_tgt
+                if any(msa in ops for _pk, sid, msa, _ss in _pointer_rows(after)
+                       if sid and sid.encode() == t)
+            ]
+            if len(op_targets) == 1:
+                pairs.append((remaining_src[0], op_targets[0]))
+                used_src.add(remaining_src[0])
+                used_tgt.add(op_targets[0])
+                remaining_src, remaining_tgt = [], [t for t in remaining_tgt if t != op_targets[0]]
+
+    if len(remaining_src) == 1 and len(remaining_tgt) == 1:
+        pairs.append((remaining_src[0], remaining_tgt[0]))
+        used_src.add(remaining_src[0])
+        used_tgt.add(remaining_tgt[0])
+        remaining_src, remaining_tgt = [], []
+
+    pairs.sort(key=lambda p: p[1])
+    return {
+        "pairs": [[s.decode(), t.decode()] for s, t in pairs],
+        "overwrite": overwrite,
+        "alreadyDone": [k.decode() for k in sorted(done)],
+        "unmatchedNew": len(remaining_tgt),
+        "unmatchedSources": len(remaining_src),
+    }
 
 
 def _world_version(world):
@@ -195,6 +395,7 @@ def _maps_from_payload(payload):
 
 def _structured_pairs(source, target, payload, puts):
     pairs, uid_map = [], {}
+    src_names, tgt_names = _world_names(source), _world_names(target)
     for src_sel, dst_sel in payload.get("mappings") or []:
         sk, tk = m.resolve(source, src_sel), m.resolve(target, dst_sel)
         src_c, dst_c = source.player(sk)[1], target.player(tk)[1]
@@ -210,6 +411,7 @@ def _structured_pairs(source, target, payload, puts):
                     if b"map_%d" % mid not in target.kv]
         pairs.append({
             "sourceKey": sk.decode(), "targetKey": tk.decode(),
+            "sourceName": src_names.get(sk), "targetName": tgt_names.get(tk),
             "source": _summary_dict(src_c),
             "targetNow": _summary_dict(dst_c),
             "result": _summary_dict(merged_c),
@@ -295,9 +497,10 @@ def inspect_world(path, scratch_dir):
     def go():
         with _Scratch(scratch_dir) as tmp:
             w = m.World(path, tmp)
+            names = _world_names(w)
             return {
                 "worldVersion": _world_version(w),
-                "records": [_record_info(w, k) for k in w.records()],
+                "records": [_record_info(w, k, names) for k in w.records()],
                 "pointerCount": len(w.pointers()),
             }
     return _run(go)
@@ -308,12 +511,19 @@ def find_new_players(before_path, after_path, scratch_dir):
         with _Scratch(scratch_dir) as tmp:
             before, after = m.World(before_path, tmp), m.World(after_path, tmp)
             new_keys = [k for k in after.records() if k not in before.kv]
+            b_names, a_names = _world_names(before), _world_names(after)
+            auto = _auto_mappings(before, after)
             return {
                 "beforeVersion": _world_version(before),
                 "afterVersion": _world_version(after),
-                "beforeRecords": [_record_info(before, k) for k in before.records()],
-                "afterRecords": [_record_info(after, k) for k in after.records()],
+                "beforeRecords": [_record_info(before, k, b_names) for k in before.records()],
+                "afterRecords": [_record_info(after, k, a_names) for k in after.records()],
                 "newKeys": [k.decode() for k in new_keys],
+                "autoMappings": auto["pairs"],
+                "autoOverwrite": auto["overwrite"],
+                "alreadyDone": auto["alreadyDone"],
+                "unmatchedNew": auto["unmatchedNew"],
+                "unmatchedSources": auto["unmatchedSources"],
                 # True when the "server" file's database is record-for-record
                 # identical to the original: the user re-picked the original
                 # world, or downloaded before ever joining the server. The UI

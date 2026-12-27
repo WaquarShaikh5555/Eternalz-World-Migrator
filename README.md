@@ -24,14 +24,17 @@ the server world after you've joined once.
    up*, leave, stop the server completely, download the world.
 3. **Pick the server `.mcworld`**. The app shows the NEW player records the
    server created, with level and item counts.
-4. **Match each NEW record** to yourself ("host on the phone world") or a
-   friend from the original world. Records already on the server are shown
-   as done and are never offered as overwrite targets. With several players
-   nothing is ever auto-picked; a single unambiguous match (one NEW record,
-   one original player) is pre-selected but can be changed. Unmatched
-   players are left completely alone. If you picked the original world
-   again instead of the downloaded server world, the app says so and shows
-   the join-once steps.
+4. **The app matches everyone itself — there is nothing to pick.** Same-key
+   records already on the server are left as they are; the remaining
+   players are linked by pointer-record identity (MsaId/SelfSignedId and
+   the XUID→UUID derivation), then the BDS operator list, then one-to-one
+   elimination. Anything still ambiguous is not guessed. The engine still
+   refuses duplicate mappings and any write onto another original player's
+   existing record, so data cannot land on the wrong player. Players are
+   shown by gamertag when the files carry one (e.g. `whitelist.json`),
+   otherwise as Player 1, 2, … — never as raw record keys. If you picked
+   the original world again instead of the downloaded server world, the
+   app says so and shows the join-once steps.
 5. **Preview (dry run)** — every change: items, XP, position, tags copied,
    tags kept from the server, owner references (pets/leads/villages) that
    will be repointed.
@@ -62,7 +65,14 @@ server-ready `.mcworld`, and plain-language error messages throughout.
 
 - The files you pick are **never modified** — the app works on copies in app
   storage.
-- Fully **offline**: no network permission is requested.
+- Migrating works **fully offline**. The only network use is the optional
+  update check: on launch the app asks GitHub Releases whether a newer
+  version exists and, if so, offers a popup that downloads it and opens
+  Android's installer — the app updates in place, nothing is deleted.
+  This needs one stable signing key for every build, so a keystore is
+  committed at `signing/release.keystore` (password in
+  `app/build.gradle.kts`); it signs only this sideloaded app and is not
+  suitable for Play Store distribution.
 - Nothing is written until you confirm the exact plan ID from the dry run;
   a checksum-verified backup is taken first, writes happen on a staged copy
   in one synced batch, and the result is compared record-by-record before

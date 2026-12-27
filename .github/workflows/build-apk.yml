@@ -161,7 +161,7 @@ jobs:
                 fi
               done
           echo "OK: every packaged 64-bit .so is 16 KB ELF aligned"
-          echo "--- APK permissions (expect none: the app is fully offline) ---"
+          echo "--- APK permissions (expect only INTERNET + REQUEST_INSTALL_PACKAGES for the in-app updater; migration itself is offline) ---"
           "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump permissions "$APK" || true
 
       - name: Upload the APK
