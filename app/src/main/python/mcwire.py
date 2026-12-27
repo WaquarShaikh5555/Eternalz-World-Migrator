@@ -48,9 +48,34 @@ def _error_dict(e):
     return {"ok": False, "code": code, "message": msg}
 
 
+def _jsonable(o):
+    """Deep-convert a payload to strict JSON types.
+
+    The NBT codec returns raw `bytes` for FLOAT/DOUBLE/STR/BYTEARRAY tags,
+    so a numeric field stored with an unexpected tag type (e.g. PlayerLevel
+    as FLOAT) would otherwise crash json.dumps with "Object of type bytes
+    is not JSON serializable". Bytes become text here as a last resort;
+    the typed getters in _summary_dict convert numerics properly first.
+    """
+    import math
+    if isinstance(o, dict):
+        return {str(k): _jsonable(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_jsonable(x) for x in o]
+    if isinstance(o, (set, frozenset)):
+        return [_jsonable(x) for x in o]
+    if isinstance(o, (bytes, bytearray)):
+        return bytes(o).decode("utf-8", "replace")
+    if isinstance(o, float) and not math.isfinite(o):
+        return None
+    if o is None or isinstance(o, (str, int, float, bool)):
+        return o
+    return str(o)
+
+
 def _run(fn):
     try:
-        return json.dumps({"ok": True, **fn()})
+        return json.dumps(_jsonable({"ok": True, **fn()}))
     except Exception as e:  # never throw across the JNI boundary
         return json.dumps(_error_dict(e))
 
@@ -74,15 +99,60 @@ class _Scratch:
         return self._td.__exit__(*a)
 
 
+def _to_float(v):
+    """NBT scalar -> float/None, whatever tag type it arrived as."""
+    import struct
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return float(v)
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, (bytes, bytearray)):
+        b = bytes(v)
+        try:
+            if len(b) == 8:
+                return struct.unpack("<d", b)[0]
+            if len(b) == 4:
+                return struct.unpack("<f", b)[0]
+            return float(int.from_bytes(b, "little", signed=True))
+        except Exception:
+            return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _to_int(v):
+    f = _to_float(v)
+    return None if f is None else int(f)
+
+
+def _int_field(c, name):
+    x = nbt.get(c, name)
+    return _to_int(x[1]) if x else None
+
+
+def _float_field(c, name):
+    x = nbt.get(c, name)
+    f = _to_float(x[1]) if x else None
+    return None if f is None else round(f, 2)
+
+
 def _summary_dict(c):
-    pos = [m.flt(x) for x in m.val(c, "Pos", (0, []))[1]]
+    posvals = m.val(c, "Pos", (0, []))[1]
+    pos = []
+    for x in posvals:
+        f = _to_float(x)
+        pos.append(None if f is None else round(f, 2))
     fv = m.val(c, "format_version")
     out = {
-        "level": m.val(c, "PlayerLevel"),
-        "progress": m.flt(m.val(c, "PlayerLevelProgress")),
-        "dimension": m.val(c, "DimensionId"),
+        "level": _int_field(c, "PlayerLevel"),
+        "progress": _float_field(c, "PlayerLevelProgress"),
+        "dimension": _int_field(c, "DimensionId"),
         "pos": pos,
-        "uniqueId": m.val(c, "UniqueID"),
+        "uniqueId": _int_field(c, "UniqueID"),
         "formatVersion": list(fv[1]) if isinstance(fv, tuple) else fv,
         "inventory": m.stacks(c, "Inventory"),
         "armor": m.stacks(c, "Armor"),
@@ -280,7 +350,7 @@ def apply_migration(source_path, server_zip_path, work_dir, backup_dir,
             out_zip = os.path.join(work_dir, "migrated-world-%s.mcworld"
                                    % time.strftime("%Y%m%d-%H%M%S"))
             _package_world(target_dir, out_zip)
-            return json.dumps({
+            return json.dumps(_jsonable({
                 "ok": True,
                 "planId": plan_id,
                 "putsCount": len(puts),
@@ -288,7 +358,7 @@ def apply_migration(source_path, server_zip_path, work_dir, backup_dir,
                 "backupName": os.path.basename(backup_path),
                 "backupFiles": n_files,
                 "outputPath": out_zip,
-            })
+            }))
     except Exception as e:  # noqa: BLE001 - report, never throw across JNI
         out = _error_dict(e)
         if backup_path:

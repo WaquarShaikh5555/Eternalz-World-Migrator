@@ -182,7 +182,13 @@ def val(c, n, default=None):
 
 def flt(b):
     import struct
-    return round(struct.unpack("<f", b)[0], 2) if b is not None else None
+    if b is None:
+        return None
+    if isinstance(b, (int, float)):
+        return round(float(b), 2)
+    if len(b) == 8:  # DOUBLE tag (decoder keeps raw bytes for FLOAT/DOUBLE)
+        return round(struct.unpack("<d", b)[0], 2)
+    return round(struct.unpack("<f", b)[0], 2)
 
 def stacks(c, name):
     out = []
