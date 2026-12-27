@@ -25,8 +25,13 @@ the server world after you've joined once.
 3. **Pick the server `.mcworld`**. The app shows the NEW player records the
    server created, with level and item counts.
 4. **Match each NEW record** to yourself ("host on the phone world") or a
-   friend from the original world. Nothing is ever auto-picked, and unmatched
-   players are left completely alone.
+   friend from the original world. Records already on the server are shown
+   as done and are never offered as overwrite targets. With several players
+   nothing is ever auto-picked; a single unambiguous match (one NEW record,
+   one original player) is pre-selected but can be changed. Unmatched
+   players are left completely alone. If you picked the original world
+   again instead of the downloaded server world, the app says so and shows
+   the join-once steps.
 5. **Preview (dry run)** — every change: items, XP, position, tags copied,
    tags kept from the server, owner references (pets/leads/villages) that
    will be repointed.

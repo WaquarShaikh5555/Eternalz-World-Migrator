@@ -318,8 +318,19 @@ private fun MigratorApp() {
                     serverName = name
                     compare = cmp
                     mappings.clear()
-                    cmp.afterRecords.filter { it.kind == "server" }
-                        .forEach { mappings[it.key] = "" }
+                    // Only genuinely NEW server records are match targets.
+                    // Records that exist on both sides with the same key are
+                    // already migrated — offering them as targets (as before)
+                    // invited wrong overwrites like ~local_player -> a
+                    // friend's existing record.
+                    val newTargets = cmp.afterRecords.filter { it.isNew }
+                    newTargets.forEach { mappings[it.key] = "" }
+                    // Unambiguous auto-match: exactly one NEW record and
+                    // exactly one player in the original world (the usual
+                    // single-player case). With more players we never guess.
+                    if (newTargets.size == 1 && cmp.beforeRecords.size == 1) {
+                        mappings[newTargets[0].key] = cmp.beforeRecords[0].key
+                    }
                     plan = null
                     step = Step.MATCH
                 }
@@ -440,10 +451,7 @@ private fun MigratorApp() {
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    "Not affiliated with Mojang or Microsoft. This app edits " +
-                                        "copies of your worlds inside the app and never modifies " +
-                                        "the files you pick. Always keep your own backup of " +
-                                        "the server world before uploading anything.",
+                                    "Unofficial. Works on copies — your picked files are never modified. Keep your own server backup.",
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                             }
@@ -451,9 +459,7 @@ private fun MigratorApp() {
 
                         SectionTitle("1. Pick your original phone world")
                         Text(
-                            "Export the world from Minecraft on your phone as a .mcworld file, " +
-                                "then pick it here. This is the world whose inventories, XP " +
-                                "and positions you want to keep.",
+                            "The world whose inventories, XP and positions you want to keep.",
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         Button(
@@ -526,18 +532,13 @@ private fun MigratorApp() {
                     Step.INSTRUCTIONS -> {
                         SectionTitle("2. Put the world on your server and join once")
                         val steps = listOf(
-                            "Stop the Bedrock Dedicated Server (BDS) completely.",
-                            "Replace the server's world folder (worlds/<name>/) with the " +
-                                "contents of your original .mcworld. Keep online-mode=true " +
-                                "in server.properties — changing the login mode can change " +
-                                "player IDs.",
-                            "Start BDS and join the server once with Minecraft.",
-                            "Do NOT pick anything up and don't move items in your " +
-                                "inventory. Just join, then leave.",
-                            "Stop BDS completely and wait until it has fully shut down.",
-                            "Download the world from the server as a .mcworld file.",
-                            "Come back here and pick that server .mcworld. We'll find " +
-                                "the new player record the server created for you.",
+                            "Stop the server completely.",
+                            "Replace its world folder with your .mcworld's contents. Keep online-mode=true.",
+                            "Start it and join once with Minecraft.",
+                            "Pick nothing up. Just join, then leave.",
+                            "Stop the server fully. Wait for shutdown.",
+                            "Download the world (.mcworld) from your host.",
+                            "Pick that file below — we'll find your new player record.",
                         )
                         steps.forEachIndexed { i, s ->
                             Text("${i + 1}. $s", style = MaterialTheme.typography.bodyMedium)
@@ -569,37 +570,96 @@ private fun MigratorApp() {
 
                     Step.MATCH -> {
                         val cmp = compare
-                        SectionTitle("3. Match each server player to your original")
-                        Text(
-                            "We compared your phone world with the server world. Records " +
-                                "marked NEW were created by the server when you joined. " +
-                                "Match each NEW record to the player it belongs to — the " +
-                                "app never guesses for you. Anything left unmatched stays " +
-                                "exactly as it is.",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        if (cmp != null && cmp.newKeys.isEmpty()) {
-                            InfoCard(
-                                "No NEW player records were found. If a player joined and " +
-                                    "already has their items, the server recognised their " +
-                                    "old record — leave it unmatched. Otherwise check that " +
-                                    "the player really joined and the server was stopped " +
-                                    "before you downloaded the world."
-                            )
-                        }
-                        if (cmp != null) {
-                            val sources = cmp.beforeRecords
-                            val targets = cmp.afterRecords.filter { it.kind == "server" }
-                            for (target in targets) {
-                                Card(Modifier.fillMaxWidth()) {
-                                    Column(Modifier.padding(16.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        SectionTitle("3. Who is who on the server?")
+                        if (cmp == null) {
+                            Text("No comparison yet.")
+                        } else if (cmp.worldsEqual) {
+                            Card(Modifier.fillMaxWidth()) {
+                                Column(
+                                    Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        "This file is still your original world",
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                    Text("Its player data is identical to your phone world — the server hasn't added anyone yet.")
+                                    Text("1. Upload it to your host and start the server.")
+                                    Text("2. Join once. Pick nothing up.")
+                                    Text("3. Leave, then stop the server fully.")
+                                    Text("4. Download the world again and pick that file below.")
+                                }
+                            }
+                            Button(
+                                onClick = { pickServer.launch(arrayOf("*/*")) },
+                                enabled = busy == null,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Pick the downloaded server world…") }
+                            OutlinedButton(
+                                onClick = { step = Step.INSTRUCTIONS },
+                                enabled = busy == null,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("← Back to the steps") }
+                        } else {
+                            val newTargets = cmp.afterRecords.filter { it.isNew }
+                            val alreadyThere = cmp.afterRecords.filter {
+                                it.kind == "server" && !it.isNew
+                            }
+                            val autoMatched = newTargets.size == 1 && cmp.beforeRecords.size == 1
+
+                            if (alreadyThere.isNotEmpty()) {
+                                SectionTitle("Already on the server ✓")
+                                for (r in alreadyThere) {
+                                    Card(Modifier.fillMaxWidth()) {
+                                        Column(Modifier.padding(12.dp)) {
                                             Text(
-                                                labelFor(target.key),
+                                                "✓ ${labelFor(r.key)}",
                                                 fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.weight(1f),
                                             )
-                                            if (target.isNew) {
+                                            Text(
+                                                "Level ${r.level ?: "?"} · ${r.summary.countsText()}",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (newTargets.isEmpty()) {
+                                Card(Modifier.fillMaxWidth()) {
+                                    Column(
+                                        Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text("No new player on the server yet", fontWeight = FontWeight.Bold)
+                                        Text("If you still spawn with an empty inventory, the server hasn't created your player record yet:")
+                                        Text("1. Join the server once. Pick nothing up.")
+                                        Text("2. Leave, then stop the server fully.")
+                                        Text("3. Download the world again and pick that file below.")
+                                    }
+                                }
+                                Button(
+                                    onClick = { pickServer.launch(arrayOf("*/*")) },
+                                    enabled = busy == null,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("Pick the downloaded server world…") }
+                                OutlinedButton(
+                                    onClick = { step = Step.INSTRUCTIONS },
+                                    enabled = busy == null,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("← Back to the steps") }
+                            } else {
+                                Text("NEW — created by the server when someone joined. Tap who it belongs to:")
+                                for (target in newTargets) {
+                                    Card(Modifier.fillMaxWidth()) {
+                                        Column(Modifier.padding(16.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(
+                                                    labelFor(target.key),
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.weight(1f),
+                                                )
                                                 Text(
                                                     "NEW",
                                                     color = MaterialTheme.colorScheme.primary,
@@ -607,82 +667,85 @@ private fun MigratorApp() {
                                                     style = MaterialTheme.typography.labelLarge,
                                                 )
                                             }
-                                        }
-                                        Text(
-                                            "Level ${target.level ?: "?"} • " +
-                                                target.summary.countsText(),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                        )
-                                        Text(
-                                            target.key,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        RadioRow(
-                                            text = "Leave unchanged",
-                                            selected = mappings[target.key].isNullOrEmpty(),
-                                        ) { mappings[target.key] = "" }
-                                        for (src in sources) {
-                                            val takenByOther = mappings.entries.any {
-                                                it.key != target.key && it.value == src.key
+                                            Text(
+                                                "Level ${target.level ?: "?"} • " +
+                                                    target.summary.countsText(),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                            )
+                                            Text(
+                                                target.key,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            if (autoMatched) {
+                                                Text(
+                                                    "Auto-matched (only one NEW player) — change it if that's wrong.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
                                             }
                                             RadioRow(
-                                                text = "${labelFor(src.key)} — level " +
-                                                    "${src.level ?: "?"}, ${src.summary.countsText()}",
-                                                selected = mappings[target.key] == src.key,
-                                                enabled = !takenByOther,
-                                            ) { mappings[target.key] = src.key }
+                                                text = "Not mine — leave unchanged",
+                                                selected = mappings[target.key].isNullOrEmpty(),
+                                            ) { mappings[target.key] = "" }
+                                            for (src in cmp.beforeRecords) {
+                                                val takenByOther = mappings.entries.any {
+                                                    it.key != target.key && it.value == src.key
+                                                }
+                                                RadioRow(
+                                                    text = "${labelFor(src.key)} — level " +
+                                                        "${src.level ?: "?"}, ${src.summary.countsText()}",
+                                                    selected = mappings[target.key] == src.key,
+                                                    enabled = !takenByOther,
+                                                ) { mappings[target.key] = src.key }
+                                            }
                                         }
                                     }
                                 }
-                            }
 
-                            Card(Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(16.dp)) {
-                                    Text("Advanced options", fontWeight = FontWeight.SemiBold)
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Switch(
-                                            checked = allowVersionMismatch,
-                                            onCheckedChange = { allowVersionMismatch = it },
-                                        )
-                                        Column(Modifier.padding(start = 8.dp)) {
-                                            Text("Allow different world versions")
-                                            Text(
-                                                "Only if the server is older than the phone " +
-                                                    "world. Updating the server is safer.",
-                                                style = MaterialTheme.typography.bodySmall,
+                                Card(Modifier.fillMaxWidth()) {
+                                    Column(Modifier.padding(16.dp)) {
+                                        Text("Advanced options", fontWeight = FontWeight.SemiBold)
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Switch(
+                                                checked = allowVersionMismatch,
+                                                onCheckedChange = { allowVersionMismatch = it },
                                             )
+                                            Column(Modifier.padding(start = 8.dp)) {
+                                                Text("Allow different world versions")
+                                                Text(
+                                                    "Only if the server is older. Updating it is safer.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                )
+                                            }
                                         }
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Switch(
-                                            checked = allowOverwrite,
-                                            onCheckedChange = { allowOverwrite = it },
-                                        )
-                                        Column(Modifier.padding(start = 8.dp)) {
-                                            Text("Overwrite server records that already have items/XP")
-                                            Text(
-                                                "Only if you picked something up after " +
-                                                    "joining and are sure about the match. " +
-                                                "The server record's current items will " +
-                                                    "be replaced.",
-                                                style = MaterialTheme.typography.bodySmall,
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Switch(
+                                                checked = allowOverwrite,
+                                                onCheckedChange = { allowOverwrite = it },
                                             )
+                                            Column(Modifier.padding(start = 8.dp)) {
+                                                Text("Overwrite records that already have items/XP")
+                                                Text(
+                                                    "Only if you picked something up after joining.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                            }
 
-                            val selectedCount = mappings.values.count { it.isNotEmpty() }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                OutlinedButton(
-                                    onClick = { step = Step.INSTRUCTIONS },
-                                    enabled = busy == null,
-                                ) { Text("← Back") }
-                                Button(
-                                    onClick = { runPreview() },
-                                    enabled = busy == null && selectedCount > 0,
-                                ) { Text("Preview changes ($selectedCount)") }
+                                val selectedCount = mappings.values.count { it.isNotEmpty() }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    OutlinedButton(
+                                        onClick = { step = Step.INSTRUCTIONS },
+                                        enabled = busy == null,
+                                    ) { Text("← Back") }
+                                    Button(
+                                        onClick = { runPreview() },
+                                        enabled = busy == null && selectedCount > 0,
+                                    ) { Text("Preview changes ($selectedCount)") }
+                                }
                             }
                         }
                     }
@@ -694,10 +757,8 @@ private fun MigratorApp() {
                             Text("No preview yet. Go back and choose at least one match.")
                         } else {
                             Text(
-                                "Applying writes ${p.putsCount} record(s). The app first " +
-                                    "saves a verified backup of the server world inside " +
-                                    "the app, writes to a copy, verifies it, and only " +
-                                    "then packages your fixed .mcworld.",
+                                "Check everything. Tap Apply only if it looks right — " +
+                                    "a backup is saved first, and nothing changes until you confirm.",
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             for (pair in p.pairs) {
@@ -837,10 +898,7 @@ private fun MigratorApp() {
                             )
                         }
                         Text(
-                            "Next: save the world below, upload it to your server " +
-                                "(replace the world folder, don't merge into it), keep " +
-                                "online-mode=true, start the server and check in game. " +
-                                "Keep the backup until you're happy.",
+                            "Upload it to your server (replace the whole world folder), keep online-mode=true, start and check in game.",
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         Button(

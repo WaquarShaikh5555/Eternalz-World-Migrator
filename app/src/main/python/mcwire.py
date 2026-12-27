@@ -314,6 +314,12 @@ def find_new_players(before_path, after_path, scratch_dir):
                 "beforeRecords": [_record_info(before, k) for k in before.records()],
                 "afterRecords": [_record_info(after, k) for k in after.records()],
                 "newKeys": [k.decode() for k in new_keys],
+                # True when the "server" file's database is record-for-record
+                # identical to the original: the user re-picked the original
+                # world, or downloaded before ever joining the server. The UI
+                # turns this into a clear "join the server first" rescue path
+                # instead of a confusing empty match list.
+                "worldsEqual": before.kv == after.kv,
             }
     return _run(go)
 

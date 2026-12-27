@@ -15,8 +15,8 @@ android {
         // Chaquopy 17 requires API 24+. API 26 needlessly excluded Android 7 devices.
         minSdk = 24
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.0.3"
+        versionCode = 5
+        versionName = "1.0.4"
 
         // Phones use arm64-v8a; x86_64 covers standard Android emulators.
         // Chaquopy's Python 3.12 runtime is 64-bit only.

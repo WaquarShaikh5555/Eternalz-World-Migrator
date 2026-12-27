@@ -76,6 +76,7 @@ data class CompareInfo(
     val beforeRecords: List<PlayerRecord>,
     val afterRecords: List<PlayerRecord>,
     val newKeys: Set<String>,
+    val worldsEqual: Boolean,
 )
 
 data class PlanPair(
@@ -166,6 +167,7 @@ object McBridge {
             beforeRecords = mark(jo.recordList("beforeRecords")),
             afterRecords = mark(jo.recordList("afterRecords")),
             newKeys = newKeys,
+            worldsEqual = jo.optBoolean("worldsEqual"),
         )
     }
 
