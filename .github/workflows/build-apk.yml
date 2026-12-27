@@ -168,3 +168,46 @@ jobs:
           name: eternalz-world-migrator-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      # On a v* tag, publish a GitHub Release with the APK attached so
+      # there is a plain download button (no digging through artifacts).
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ASSET="Eternalz-World-Migrator-${GITHUB_REF_NAME}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$ASSET"
+          NOTES="$(mktemp)"
+          cat > "$NOTES" <<'EOF'
+          ## Eternalz World Migrator ${GITHUB_REF_NAME}
+
+          Unofficial community tool — not affiliated with Mojang or Microsoft.
+          Always keep your own backup of the server world, and test the first
+          migration on a copy.
+
+          ### Install
+          1. Download `Eternalz-World-Migrator-v1.0.2.apk` below.
+          2. If an older Eternalz World Migrator is installed, uninstall it first.
+          3. Open the APK and install it (allow installs from your browser/Files
+             app if Android asks).
+
+          ### Requirements
+          - Android 7.0 (API 24) or newer
+          - arm64-v8a phone (or x86_64 emulator)
+
+          ### In this release
+          - Worlds stored with Windows-style paths (`db\CURRENT`), drive
+            prefixes, or `DB/current` casing are now recognised correctly.
+          - Recognises `level.dat` + `db/CURRENT` at the archive root or
+            nested under a folder.
+          - 16 KB page-aligned native libraries for Android 15 devices.
+          EOF
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$ASSET" --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "Eternalz World Migrator $GITHUB_REF_NAME" --notes-file "$NOTES"
+          else
+            gh release create "$GITHUB_REF_NAME" "$ASSET" \
+              --title "Eternalz World Migrator $GITHUB_REF_NAME" \
+              --notes-file "$NOTES" --verify-tag
+          fi
